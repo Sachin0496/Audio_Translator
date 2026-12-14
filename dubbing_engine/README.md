@@ -7,7 +7,7 @@ A professional-grade **Multi-Language Audio Dubbing Platform** that automaticall
 ## ✨ Key Features
 
 ### 🌍 Multi-Language Support
-- **Supported Languages**: Tamil (தமிழ்), Telugu (తెలుగు), Hindi (हिंदी), English (English)
+- **Supported Languages**: Tamil (தமிழ்), Telugu (తెలుగు), Hindi (हिंदी), English (English), Malayalam (മലയാളം), and Kannada (ಕನ್ನಡ)
 - Automatic language detection from audio using OpenAI Whisper
 - Seamless word-by-word translation with context preservation
 
@@ -39,6 +39,16 @@ A professional-grade **Multi-Language Audio Dubbing Platform** that automaticall
 - Python 3.8+ (tested on 3.9)
 - FFmpeg (for audio processing)
 - pip or conda
+
+### Windows one-command start
+
+From the repository root, run:
+
+```bat
+.\start.bat
+```
+
+The script creates the virtual environment and installs dependencies if needed, then starts the server.
 
 ### Installation
 
@@ -101,7 +111,7 @@ A professional-grade **Multi-Language Audio Dubbing Platform** that automaticall
 - **Backend**: FastAPI (Python)
 - **Speech-to-Text**: OpenAI Whisper
 - **Translation**: Google Translate API
-- **Text-to-Speech**: Azure Cognitive Services
+- **Text-to-Speech**: Microsoft Edge TTS
 - **Vocal Separation**: Meta Demucs
 - **Audio Processing**: librosa, pydub
 

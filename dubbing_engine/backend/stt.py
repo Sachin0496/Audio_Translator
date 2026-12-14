@@ -1,40 +1,42 @@
 import whisper
 import os
 import torch
+import threading
 from .config import SAMPLE_RATE
 
 _model = None
+_model_name = None
+_model_lock = threading.Lock()
 
 def get_model(model_name="base"):
     """Load the whisper model lazily."""
-    global _model
-    if _model is None:
-        # Check if GPU is available, else CPU
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        _model = whisper.load_model(model_name, device=device)
+    global _model, _model_name
+    with _model_lock:
+        if _model is None or _model_name != model_name:
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            _model = whisper.load_model(model_name, device=device)
+            _model_name = model_name
     return _model
 
-def transcribe_full_audio(file_path, target_segment_duration=5.0):
+def transcribe_full_audio(file_path, target_segment_duration=5.0, model_name="base"):
     """
     Transcribes the entire audio file while creating natural segments.
-    For songs, uses the larger model for better accuracy.
+    Uses the warmed base model by default for faster processing.
     Returns: dictionary with full text, segments, and language
     
     Args:
         file_path: Path to audio file
         target_segment_duration: Desired duration for each segment (in seconds)
     """
-    model_name = "small"  # Use small model for faster processing, can upgrade to "medium" for songs
     model = get_model(model_name)
     
-    # Transcribe with timestamps and settings optimized for singing
+    # Use greedy decoding to reduce CPU time while retaining timestamps.
     options = {
-        "fp16": False,  # Use float32 on CPU
-        "language": None,  # Auto-detect
+        "fp16": False,
+        "language": None,
         "task": "transcribe",
-        "best_of": 5,  # Better quality for singing
-        "beam_size": 5,  # Better beam search for accuracy
-        "patience": 1.0,  # Better accuracy
+        "best_of": 1,
+        "beam_size": 1,
     }
     
     result = model.transcribe(file_path, **options)

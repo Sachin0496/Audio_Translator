@@ -25,6 +25,8 @@ The backend currently lists English (`en`), Tamil (`ta`), Hindi (`hi`), Telugu (
 
 ## Run locally
 
+On Windows, run `.\start.bat` from the repository root. It creates the virtual environment and installs requirements on first use, then starts the server.
+
 ### Requirements
 
 - Python 3.10 or newer recommended

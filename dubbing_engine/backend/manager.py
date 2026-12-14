@@ -13,7 +13,14 @@ from . import tts
 from . import audio_utils
 from . import prosody_enhancement
 from . import vocal_separator
-from .config import UPLOADS_DIR, OUTPUTS_DIR, LANGUAGE_VOICE_MAPS, TTS_RETRY_COUNT, USE_PROSODY_ENHANCEMENT, TRANSLATION_METHOD
+from .config import (
+    MAX_PARALLEL_TTS,
+    OUTPUTS_DIR,
+    TTS_RETRY_COUNT,
+    UPLOADS_DIR,
+    USE_PROSODY_ENHANCEMENT,
+    TRANSLATION_METHOD,
+)
 
 class PipelineManager:
     def __init__(self):
@@ -34,23 +41,38 @@ class PipelineManager:
         try:
             # 1. Full Audio Transcription (Global Context First)
             print("[1/5] Transcribing full audio...")
-            transcription_result = stt.transcribe_full_audio(input_path)
-            full_text = transcription_result["text"]
+            loop = asyncio.get_running_loop()
+            transcription_result = await loop.run_in_executor(
+                None, stt.transcribe_full_audio, input_path
+            )
             segments = transcription_result["segments"]
             print(f"Found {len(segments)} segments")
             
             # 2. Context-Aware Full Translation
             print("[2/5] Translating full text...")
-            translated_segments = translator.translate_segments_in_context(segments, target_lang)
+            translated_segments = await loop.run_in_executor(
+                None,
+                translator.translate_segments_in_context,
+                segments,
+                target_lang,
+                transcription_result.get("language", "auto"),
+            )
             
             # 3. Intelligent Segmentation & Emotion Mapping
             print("[3/5] Mapping emotions and characters...")
-            full_audio_data = audio_utils.load_audio(input_path)
+            full_audio_data = await loop.run_in_executor(
+                None, audio_utils.load_audio, input_path
+            )
             
             # 4. Neural TTS Generation (Character-based) - with parallel processing
             print("[4/5] Generating speech synthesis...")
             voice_profiles = []
             segment_tasks = []
+            tts_semaphore = asyncio.Semaphore(MAX_PARALLEL_TTS)
+
+            async def generate_with_limit(*args):
+                async with tts_semaphore:
+                    return await self._generate_segment_with_retry(*args)
             
             for i, seg in enumerate(translated_segments):
                 # Extract segment audio for emotion detection
@@ -62,7 +84,9 @@ class PipelineManager:
                 
                 # Detect character features and emotion
                 try:
-                    features = emotion.detect_segment_emotion(seg_audio_arr)
+                    features = await loop.run_in_executor(
+                        None, emotion.detect_segment_emotion, seg_audio_arr
+                    )
                     voice_profile = emotion.get_character_voice_profile(features, lang=target_lang)
                 except Exception as e:
                     print(f"Emotion detection failed for segment {i}: {e}, using default")
@@ -82,7 +106,7 @@ class PipelineManager:
                 optimized_text = translator.optimize_for_speech(seg["translated_text"])
                 
                 # Create async task for TTS
-                task = self._generate_segment_with_retry(
+                task = generate_with_limit(
                     i, optimized_text, voice_profile,
                     seg_output_path, target_lang, features, seg, input_path
                 )
@@ -111,7 +135,9 @@ class PipelineManager:
             # 5. Audio Merge
             print("[5/5] Merging final audio...")
             final_output_path = os.path.join(OUTPUTS_DIR, f"{job_id}_final.mp3")
-            self.merge_audio_segments(segment_audios, final_output_path)
+            await loop.run_in_executor(
+                None, self.merge_audio_segments, segment_audios, final_output_path
+            )
             
             # Cleanup temp files
             for p in segment_audios:
@@ -229,27 +255,51 @@ class PipelineManager:
         print(f"Starting Song Job: {job_id}")
         
         try:
+            loop = asyncio.get_running_loop()
+
             # Step 1: Vocal Separation
             print("[1/6] Separating vocals from instrumental...")
-            vocals_path, instrumental_path = vocal_separator.separate_vocals_demucs(input_path)
+            vocals_path, instrumental_path = await loop.run_in_executor(
+                None, vocal_separator.separate_vocals_demucs, input_path
+            )
             
             # Step 2: Transcribe vocals
             print("[2/6] Transcribing vocals...")
-            transcription_result = stt.transcribe_full_audio(vocals_path)
+            transcription_result = await loop.run_in_executor(
+                None, stt.transcribe_full_audio, vocals_path
+            )
             segments = transcription_result["segments"]
             print(f"Found {len(segments)} segments in vocals")
             
             # Step 3: Translate
             print("[3/6] Translating vocals...")
-            translated_segments = translator.translate_segments_in_context(segments, target_lang)
+            translated_segments = await loop.run_in_executor(
+                None,
+                translator.translate_segments_in_context,
+                segments,
+                target_lang,
+                transcription_result.get("language", "auto"),
+            )
             
             # Step 4: Generate TTS for vocals
             print("[4/6] Generating translated vocals...")
             translated_vocals_path = os.path.join(OUTPUTS_DIR, f"{job_id}_translated_vocals.mp3")
-            full_audio_data = audio_utils.load_audio(vocals_path)
+            full_audio_data = await loop.run_in_executor(
+                None, audio_utils.load_audio, vocals_path
+            )
             
             segment_audios = []
             metadata_segments = []
+            pending_tts = []
+            tts_semaphore = asyncio.Semaphore(MAX_PARALLEL_TTS)
+
+            async def generate_song_segment(index, text, voice, output_path, duration):
+                async with tts_semaphore:
+                    await tts.generate_speech_async(
+                        text, voice, output_path, lang=target_lang
+                    )
+                print(f"Segment {index}: Generated TTS (duration: ~{duration:.2f}s target)")
+                return output_path
             
             for i, seg in enumerate(translated_segments):
                 # Skip instrumental segments - keep original audio
@@ -264,7 +314,9 @@ class PipelineManager:
                         seg["end"] * 1000
                     )
                     import soundfile as sf
-                    sf.write(original_segment_path, seg_audio_arr, 16000)
+                    await loop.run_in_executor(
+                        None, sf.write, original_segment_path, seg_audio_arr, 16000
+                    )
                     
                     segment_audios.append(original_segment_path)
                     metadata_segments.append({
@@ -289,7 +341,9 @@ class PipelineManager:
                 
                 # Detect emotion/characteristics
                 try:
-                    features = emotion.detect_segment_emotion(seg_audio_arr)
+                    features = await loop.run_in_executor(
+                        None, emotion.detect_segment_emotion, seg_audio_arr
+                    )
                     voice_profile = emotion.get_character_voice_profile(features, lang=target_lang)
                 except Exception as e:
                     print(f"Emotion detection failed for segment {i}: {e}")
@@ -300,35 +354,47 @@ class PipelineManager:
                 seg_output_path = os.path.join(self.temp_dir, f"{job_id}_seg_{i}.mp3")
                 optimized_text = translator.optimize_for_speech(seg["translated_text"])
                 original_duration = seg["end"] - seg["start"]
-                
-                try:
-                    # Generate TTS - let it speak naturally without stretching
-                    # Stretching causes audio artifacts and distortion
-                    await tts.generate_speech_async(optimized_text, voice_profile, seg_output_path, lang=target_lang)
-                    
-                    print(f"Segment {i}: Generated TTS (duration: ~{original_duration:.2f}s target)")
-                    
-                    segment_audios.append(seg_output_path)
-                    metadata_segments.append({
-                        "start": seg["start"],
-                        "end": seg["end"],
-                        "duration": original_duration,
-                        "emotion": features["emotion"],
-                        "gender": features["gender"],
-                        "age_group": features["age"],
-                        "voice_profile": voice_profile,
-                        "original_text": seg.get("text", ""),
-                        "translated_text": seg.get("translated_text", "")
-                    })
-                    
-                except Exception as e:
-                    print(f"Segment {i} generation failed: {e}")
-                    raise
+
+                segment_audios.append(None)
+                metadata_segments.append({
+                    "start": seg["start"],
+                    "end": seg["end"],
+                    "duration": original_duration,
+                    "emotion": features["emotion"],
+                    "gender": features["gender"],
+                    "age_group": features["age"],
+                    "voice_profile": voice_profile,
+                    "original_text": seg.get("text", ""),
+                    "translated_text": seg.get("translated_text", "")
+                })
+                task = asyncio.create_task(
+                    generate_song_segment(
+                        i,
+                        optimized_text,
+                        voice_profile,
+                        seg_output_path,
+                        original_duration,
+                    )
+                )
+                pending_tts.append((len(segment_audios) - 1, i, task))
+
+            if pending_tts:
+                results = await asyncio.gather(
+                    *(task for _, _, task in pending_tts),
+                    return_exceptions=True,
+                )
+                for (slot, index, _), result in zip(pending_tts, results):
+                    if isinstance(result, Exception):
+                        print(f"Segment {index} generation failed: {result}")
+                        raise result
+                    segment_audios[slot] = result
             
             # Step 5: Merge all translated vocals
             print("[5/6] Merging translated vocal segments...")
             if segment_audios:
-                self.merge_audio_segments(segment_audios, translated_vocals_path)
+                await loop.run_in_executor(
+                    None, self.merge_audio_segments, segment_audios, translated_vocals_path
+                )
                 
                 # Cleanup temp files
                 for p in segment_audios:
@@ -343,12 +409,15 @@ class PipelineManager:
             # Step 6: Remix with original instrumental
             print("[6/6] Remixing with original instrumental...")
             final_output_path = os.path.join(OUTPUTS_DIR, f"{job_id}_final.mp3")
-            vocal_separator.remix_audio(
-                translated_vocals_path,
-                instrumental_path,
-                final_output_path,
-                vocal_level=0.75,
-                music_level=0.45
+            await loop.run_in_executor(
+                None,
+                lambda: vocal_separator.remix_audio(
+                    translated_vocals_path,
+                    instrumental_path,
+                    final_output_path,
+                    vocal_level=0.75,
+                    music_level=0.45,
+                ),
             )
             
             # Cleanup separation files

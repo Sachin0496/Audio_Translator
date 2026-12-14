@@ -6,6 +6,13 @@ import os
 import shutil
 import asyncio
 import json
+import sys
+
+if os.name == "nt":
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="backslashreplace")
 
 from .manager import pipeline_manager
 from .config import UPLOADS_DIR, OUTPUTS_DIR, SUPPORTED_LANGUAGES
@@ -71,7 +78,10 @@ async def translate_audio(
         file_size = os.path.getsize(input_path)
         
         # Validate audio file
-        is_valid, error_msg, audio_type = audio_utils.validate_audio_file(input_path, file_size)
+        loop = asyncio.get_running_loop()
+        is_valid, error_msg, audio_type = await loop.run_in_executor(
+            None, audio_utils.validate_audio_file, input_path, file_size
+        )
         if not is_valid:
             if os.path.exists(input_path):
                 os.remove(input_path)

@@ -56,7 +56,9 @@ MAX_FILE_SIZE_MB = 500  # Maximum file size in MB
 MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024
 TRANSLATION_RETRY_COUNT = 3
 TRANSLATION_RETRY_DELAY = 1  # seconds between retries
+MAX_PARALLEL_TRANSLATION = 2
 TTS_RETRY_COUNT = 2
+MAX_PARALLEL_TTS = 4
 MIN_SEGMENT_DURATION = 0.3  # seconds
 
 # Default Voice Mapping (Character-based)
@@ -82,24 +84,39 @@ VOICE_MAP = {
     "elderly_female_neutral": "en-US-AvaNeural",
 }
 
-# Target Language Voice Mapping - Tamil
-TAMIL_VOICE_MAP = {
-    # Male Adult
-    "male_adult_neutral": "ta-IN-ValluvarNeural",
-    "male_adult_angry": "ta-IN-ValluvarNeural",
-    "male_adult_happy": "ta-IN-ValluvarNeural",
-    "male_adult_sad": "ta-IN-ValluvarNeural",
-    # Female Adult
-    "female_adult_neutral": "ta-IN-PallaviNeural",
-    "female_adult_angry": "ta-IN-PallaviNeural",
-    "female_adult_happy": "ta-IN-PallaviNeural",
-    "female_adult_sad": "ta-IN-PallaviNeural",
-    # Child
-    "child_neutral": "ta-IN-PallaviNeural",
-    "child_happy": "ta-IN-PallaviNeural",
-    "child_angry": "ta-IN-PallaviNeural",
-    "child_sad": "ta-IN-PallaviNeural",
-}
+def _make_language_voice_map(male_voice, female_voice):
+    voices = {}
+    for gender, voice in (("male", male_voice), ("female", female_voice)):
+        for age in ("adult", "young_adult", "child", "elderly"):
+            for emotion in ("neutral", "angry", "happy", "sad"):
+                voices[f"{gender}_{age}_{emotion}"] = voice
+
+    for emotion in ("neutral", "angry", "happy", "sad"):
+        voices[f"child_{emotion}"] = female_voice
+
+    return voices
+
+
+TAMIL_VOICE_MAP = _make_language_voice_map(
+    "ta-IN-ValluvarNeural",
+    "ta-IN-PallaviNeural",
+)
+HINDI_VOICE_MAP = _make_language_voice_map(
+    "hi-IN-MadhurNeural",
+    "hi-IN-SwaraNeural",
+)
+TELUGU_VOICE_MAP = _make_language_voice_map(
+    "te-IN-MohanNeural",
+    "te-IN-ShrutiNeural",
+)
+MALAYALAM_VOICE_MAP = _make_language_voice_map(
+    "ml-IN-MidhunNeural",
+    "ml-IN-SobhanaNeural",
+)
+KANNADA_VOICE_MAP = _make_language_voice_map(
+    "kn-IN-GaganNeural",
+    "kn-IN-SapnaNeural",
+)
 
 # Voice Map Fallbacks and Routing
 DEFAULT_VOICE_MAP = {
@@ -111,8 +128,8 @@ DEFAULT_VOICE_MAP = {
 LANGUAGE_VOICE_MAPS = {
     "en": VOICE_MAP,
     "ta": TAMIL_VOICE_MAP,
-    "hi": TAMIL_VOICE_MAP,
-    "te": TAMIL_VOICE_MAP,
-    "ml": TAMIL_VOICE_MAP,
-    "kn": TAMIL_VOICE_MAP,
+    "hi": HINDI_VOICE_MAP,
+    "te": TELUGU_VOICE_MAP,
+    "ml": MALAYALAM_VOICE_MAP,
+    "kn": KANNADA_VOICE_MAP,
 }

@@ -276,13 +276,11 @@ async function saveSegment(segmentId, jobId) {
     const statusDiv = document.getElementById(`status-${segmentId}`);
     
     try {
-        const response = await fetch(`/edit-segment/${jobId}`, {
+        const formData = new URLSearchParams({ new_translated_text: newText });
+        const response = await fetch(`/edit-segment/${encodeURIComponent(jobId)}?segment_id=${segmentId}`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                segment_id: segmentId,
-                new_translated_text: newText
-            })
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: formData
         });
         
         const data = await response.json();
@@ -290,7 +288,7 @@ async function saveSegment(segmentId, jobId) {
         if (response.ok) {
             showStatus(statusDiv, 'Text saved successfully!', 'success');
         } else {
-            showStatus(statusDiv, `Error: ${data.error || 'Failed to save'}`, 'error');
+            showStatus(statusDiv, `Error: ${data.detail || data.error || 'Failed to save'}`, 'error');
         }
     } catch (error) {
         console.error('Save failed:', error);
@@ -311,10 +309,15 @@ async function regenerateSegment(segmentId, jobId) {
     try {
         showStatus(statusDiv, 'Regenerating audio...', 'info');
         
+        const formData = new URLSearchParams({
+            segment_id: segmentId,
+            gender,
+            age_group: ageGroup
+        });
         const response = await fetch(`/regenerate-segment/${jobId}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: `segment_id=${segmentId}&gender=${gender}&age_group=${ageGroup}`
+            body: formData
         });
         
         const data = await response.json();
@@ -322,7 +325,7 @@ async function regenerateSegment(segmentId, jobId) {
         if (response.ok) {
             showStatus(statusDiv, 'Audio regenerated! Rebuild to apply changes.', 'success');
         } else {
-            showStatus(statusDiv, `Error: ${data.error || 'Failed to regenerate'}`, 'error');
+            showStatus(statusDiv, `Error: ${data.detail || data.error || 'Failed to regenerate'}`, 'error');
         }
     } catch (error) {
         console.error('Regenerate failed:', error);
@@ -332,7 +335,6 @@ async function regenerateSegment(segmentId, jobId) {
 
 async function rebuildAudio(jobId) {
     try {
-        const statusText = document.querySelector('.status-text') || statusText;
         if (statusText) statusText.textContent = 'Rebuilding audio with changes...';
         
         const response = await fetch(`/rebuild-audio/${jobId}`, {
@@ -349,7 +351,7 @@ async function rebuildAudio(jobId) {
             }
             alert('Audio rebuilt successfully!');
         } else {
-            throw new Error(data.error || 'Failed to rebuild audio');
+            throw new Error(data.detail || data.error || 'Failed to rebuild audio');
         }
     } catch (error) {
         console.error('Rebuild failed:', error);
