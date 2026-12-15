@@ -1,235 +1,225 @@
 """
-Vocal isolation using Demucs
-Separates vocals from background music for song translation
+Vocal isolation using Demucs.
+Optimized for low-end CPUs (no librosa overhead, direct WAV output, tunable
+shifts/overlap/jobs, dynamic timeout, and stereo-preserving remixing).
 """
 
 import os
-import librosa
-import soundfile as sf
-import numpy as np
+import sys
 import subprocess
-from typing import Tuple, Dict
+import numpy as np
+from typing import Tuple
+
+from . import audio_utils
+from .config import CPU_THREADS
+
+
+def _choose_demucs_jobs(profile_cfg: dict = None) -> int:
+    profile_name = (profile_cfg or {}).get("profile_name", "balanced")
+    if profile_name == "fast" or CPU_THREADS <= 2:
+        # Single worker keeps peak RAM low on constrained devices
+        return 1
+    return min(4, max(1, CPU_THREADS // 2))
+
 
 def separate_vocals_demucs(
     audio_path: str,
-    output_dir: str = None
+    output_dir: str = None,
+    profile_cfg: dict = None,
+    duration_seconds: float = None,
 ) -> Tuple[str, str]:
     """
-    Separates vocals from background music using Demucs.
-    
-    Args:
-        audio_path: Path to input audio file
-        output_dir: Directory to save separated files
-    
-    Returns:
-        Tuple of (vocals_path, music_path)
+    Separate vocals from background music using Demucs.
+    Writes uncompressed WAV directly (avoids wasted MP3 encode/re-decode).
+    Returns: (vocals_path, music_path)
     """
     if output_dir is None:
         output_dir = os.path.join(os.path.dirname(audio_path), "separated")
-    
     os.makedirs(output_dir, exist_ok=True)
-    
+
+    cfg = profile_cfg or {}
+    shifts = int(cfg.get("demucs_shifts", 0))
+    overlap = float(cfg.get("demucs_overlap", 0.15))
+    jobs = _choose_demucs_jobs(cfg)
+
+    device = "cpu"
     try:
-        print("🎵 Separating vocals from music using Demucs...")
-        
-        # Run demucs command with MP3 output format (more compatible)
+        import torch
+
+        if torch.cuda.is_available():
+            device = "cuda"
+    except Exception:
+        pass
+
+    if duration_seconds is None:
+        try:
+            duration_seconds = audio_utils.probe_audio_duration(audio_path)
+        except Exception:
+            duration_seconds = 180.0
+    timeout_s = max(300, int(duration_seconds * 15))
+
+    try:
+        print(
+            f"Separating vocals using Demucs (device={device}, shifts={shifts}, "
+            f"overlap={overlap}, jobs={jobs}, timeout={timeout_s}s)..."
+        )
         base_name = os.path.splitext(os.path.basename(audio_path))[0]
         cmd = [
-            "demucs",
-            "-n", "htdemucs",  # Model: Hybrid Transformers
+            sys.executable, "-m", "demucs",
+            "-n", "htdemucs",
+            "-d", device,
+            "--two-stems=vocals",
+            "--shifts", str(shifts),
+            "--overlap", f"{overlap:.2f}",
             "-o", output_dir,
-            "--two-stems=vocals",  # Split into vocals and other
-            "--mp3-bitrate", "192",  # Use MP3 output instead of WAV
-            audio_path
         ]
-        
-        print(f"Running: {' '.join(cmd)}")
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-        
-        print(f"Demucs stdout: {result.stdout}")
-        if result.stderr:
-            print(f"Demucs stderr: {result.stderr}")
-        
+        if device == "cpu" and jobs > 1:
+            cmd.extend(["-j", str(jobs)])
+        cmd.append(audio_path)
+
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
         if result.returncode != 0:
             raise RuntimeError(f"Demucs failed with code {result.returncode}: {result.stderr}")
-        
-        # Find output files - try both WAV and MP3 formats
+
         separator_dir = os.path.join(output_dir, "htdemucs", base_name)
-        
-        # Check for vocals file
-        vocals_path = os.path.join(separator_dir, "vocals.wav")
-        if not os.path.exists(vocals_path):
-            vocals_path = os.path.join(separator_dir, "vocals.mp3")
-        
-        # Check for instrumental/music file - Demucs creates "no_vocals.wav" or "other.wav"
-        music_path = os.path.join(separator_dir, "no_vocals.wav")
-        if not os.path.exists(music_path):
-            music_path = os.path.join(separator_dir, "other.wav")
-        if not os.path.exists(music_path):
-            music_path = os.path.join(separator_dir, "no_vocals.mp3")
-        if not os.path.exists(music_path):
-            music_path = os.path.join(separator_dir, "other.mp3")
-        
-        # List directory contents for debugging
-        try:
-            if os.path.exists(separator_dir):
-                contents = os.listdir(separator_dir)
-                print(f"Directory contents: {contents}")
-            else:
-                print(f"Separator directory not found: {separator_dir}")
-                # Try to find where demucs actually created files
-                if os.path.exists(output_dir):
-                    all_contents = os.walk(output_dir)
-                    for root, dirs, files in all_contents:
-                        print(f"Found dir: {root} with files: {files}")
-        except Exception as e:
-            print(f"Could not list directory: {e}")
-        
-        if not os.path.exists(vocals_path) or not os.path.exists(music_path):
+        vocals_path = _find_stem_file(separator_dir, ("vocals.wav", "vocals.mp3"))
+        music_path = _find_stem_file(
+            separator_dir, ("no_vocals.wav", "other.wav", "no_vocals.mp3", "other.mp3")
+        )
+
+        if not vocals_path or not music_path:
             raise RuntimeError(
-                f"Demucs output files not found.\n"
-                f"Expected: {separator_dir}/(vocals|no_vocals|other).* and (no_vocals|other).*\n"
-                f"Vocals exists: {os.path.exists(vocals_path)} at {vocals_path}\n"
-                f"Music exists: {os.path.exists(music_path)} at {music_path}"
+                f"Demucs output files not found in {separator_dir}."
             )
-        
-        print(f"✅ Vocals extracted: {vocals_path}")
-        print(f"✅ Instrumental extracted: {music_path}")
-        
+
+        print(f"Vocals extracted: {vocals_path}")
+        print(f"Instrumental extracted: {music_path}")
         return vocals_path, music_path
-        
+
     except FileNotFoundError:
         raise RuntimeError(
-            "❌ Demucs not found. Install with:\n"
-            "  pip install demucs\n\n"
-            "Or if installation fails, try:\n"
-            "  pip install -U demucs torch torchaudio"
+            "Demucs not found. Install with: pip install demucs"
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            f"Vocal separation timed out after {timeout_s}s. Try Fast (Low-End Device) mode."
         )
     except Exception as e:
         raise RuntimeError(f"Vocal separation failed: {str(e)}")
 
+
+def _find_stem_file(directory: str, candidates: Tuple[str, ...]):
+    for name in candidates:
+        path = os.path.join(directory, name)
+        if os.path.exists(path):
+            return path
+    return None
+
+
 def load_and_process_vocals(vocals_path: str, sr: int = 16000) -> np.ndarray:
-    """
-    Load and normalize vocals for transcription/translation.
-    
-    Args:
-        vocals_path: Path to vocals audio
-        sr: Sample rate
-    
-    Returns:
-        Audio array normalized to optimal level for TTS
-    """
-    audio, _ = librosa.load(vocals_path, sr=sr)
-    
-    # Normalize to reasonable level (avoid too quiet or too loud)
-    current_rms = np.sqrt(np.mean(audio ** 2))
-    if current_rms > 0:
-        target_rms = 0.2  # Optimal for TTS
-        audio = audio * (target_rms / current_rms)
-    
-    # Ensure no clipping
-    if np.max(np.abs(audio)) > 1.0:
-        audio = audio / np.max(np.abs(audio)) * 0.99
-    
+    """Load and RMS-normalize vocals for transcription/analysis."""
+    audio = audio_utils.decode_audio_ffmpeg(vocals_path, sr=sr, mono=True)
+    current_rms = float(np.sqrt(np.mean(audio * audio))) if audio.size else 0.0
+    if current_rms > 1e-6:
+        audio = audio * (0.2 / current_rms)
+    peak = float(np.max(np.abs(audio))) if audio.size else 0.0
+    if peak > 1.0:
+        audio = audio * (0.99 / peak)
     return audio
+
+
+def _match_length_1d(arr: np.ndarray, target_len: int) -> np.ndarray:
+    if len(arr) == target_len:
+        return arr
+    if len(arr) < target_len:
+        out = np.zeros(target_len, dtype=np.float32)
+        if len(arr) > 0:
+            out[: len(arr)] = arr
+        return out
+    return arr[:target_len]
+
+
+def _match_length_2d(arr: np.ndarray, target_len: int) -> np.ndarray:
+    if len(arr) == target_len:
+        return arr
+    if len(arr) < target_len:
+        out = np.zeros((target_len, arr.shape[1]), dtype=np.float32)
+        if len(arr) > 0:
+            out[: len(arr), :] = arr
+        return out
+    return arr[:target_len, :]
+
 
 def remix_audio(
     vocals_path: str,
     music_path: str,
     output_path: str,
-    vocal_level: float = 0.7,
-    music_level: float = 0.5
+    vocal_level: float = 0.75,
+    music_level: float = 0.45,
+    target_duration: float = None,
+    bitrate: str = "128k",
 ) -> str:
     """
-    Remixes translated vocals with original instrumental.
-    
-    Args:
-        vocals_path: Path to new vocals
-        music_path: Path to original instrumental
-        output_path: Output file path
-        vocal_level: Volume level for vocals (0-1)
-        music_level: Volume level for music (0-1)
-    
-    Returns:
-        Path to remixed audio
+    Remix translated mono vocals with the original stereo instrumental without
+    truncating to the shorter track, preserving full song duration.
     """
-    print("🎼 Remixing vocals with original music...")
-    
+    print("Remixing translated vocals with original instrumental...")
     try:
-        # Load audios at same sample rate
-        vocals, sr_v = librosa.load(vocals_path, sr=None)
-        music, sr_m = librosa.load(music_path, sr=sr_v)
-        
-        # Match lengths
-        min_length = min(len(vocals), len(music))
-        vocals = vocals[:min_length]
-        music = music[:min_length]
-        
-        # Normalize and apply volume levels
-        vocals = vocals / (np.max(np.abs(vocals)) + 1e-10) * vocal_level
-        music = music / (np.max(np.abs(music)) + 1e-10) * music_level
-        
-        # Mix
-        mixed = vocals + music
-        
-        # Prevent clipping
-        peak = np.max(np.abs(mixed))
-        if peak > 1.0:
-            mixed = mixed / peak * 0.98
-        
-        # Save
-        # Convert to mp3 if needed
-        if output_path.endswith(".mp3"):
-            # Save as wav first, then convert
-            temp_wav = output_path.replace(".mp3", "_temp.wav")
-            sf.write(temp_wav, mixed, sr_v)
-            
-            # Convert to mp3 using ffmpeg
-            cmd = ["ffmpeg", "-i", temp_wav, "-q:a", "9", "-y", output_path]
-            result = subprocess.run(cmd, capture_output=True, text=True)
-            
-            # Clean up temp file
-            if os.path.exists(temp_wav):
-                os.remove(temp_wav)
-            
-            if result.returncode != 0:
-                print(f"Warning: ffmpeg conversion had issues: {result.stderr}")
-        else:
-            sf.write(output_path, mixed, sr_v)
-        
-        print(f"✅ Remixed audio saved: {output_path}")
+        sr = 44100
+        try:
+            import soundfile as sf
+
+            sr = int(sf.info(music_path).samplerate)
+        except Exception:
+            pass
+
+        music = audio_utils.decode_audio_ffmpeg(music_path, sr=sr, mono=False)
+        vocals = audio_utils.decode_audio_ffmpeg(vocals_path, sr=sr, mono=True)
+
+        target_len = int(round(target_duration * sr)) if target_duration else len(music)
+        if target_len <= 0:
+            raise ValueError("Invalid target remix length")
+
+        music = _match_length_2d(music, target_len)
+        vocals = _match_length_1d(vocals, target_len)
+
+        v_peak = float(np.max(np.abs(vocals)))
+        m_peak = float(np.max(np.abs(music)))
+        if v_peak > 1e-6:
+            vocals = vocals * (vocal_level / v_peak)
+        if m_peak > 1e-6:
+            music = music * (music_level / m_peak)
+
+        mixed = music + vocals[:, None]
+        peak = float(np.max(np.abs(mixed)))
+        if peak > 0.99:
+            mixed = mixed * (0.98 / peak)
+
+        audio_utils.encode_audio_ffmpeg(mixed, output_path, sr=sr, bitrate=bitrate)
+        print(f"Remixed audio saved: {output_path}")
         return output_path
-        
     except Exception as e:
         raise RuntimeError(f"Remixing failed: {str(e)}")
+
 
 def check_demucs_installed() -> bool:
     """Check if Demucs is installed and working."""
     try:
         result = subprocess.run(
-            ["demucs", "--help"],
+            [sys.executable, "-m", "demucs", "--help"],
             capture_output=True,
             text=True,
-            timeout=5
+            timeout=10,
         )
         return result.returncode == 0
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return False
 
+
 def install_demucs_instructions() -> str:
     """Get installation instructions for Demucs."""
-    return """
-    To enable SONG translation, install Demucs:
-    
-    1. Basic installation:
-       pip install demucs
-    
-    2. If that fails, install dependencies first:
-       pip install -U torch torchaudio
-       pip install demucs
-    
-    3. Verify installation:
-       demucs --help
-    
-    Then restart the server.
-    """
+    return (
+        "To enable SONG translation, install Demucs:\n"
+        "  pip install demucs\n"
+        "Then restart the server."
+    )

@@ -3,6 +3,8 @@ const fileInput = document.getElementById('fileInput');
 const fileNameDisplay = document.getElementById('fileName');
 const processBtn = document.getElementById('processBtn');
 const languageSelect = document.getElementById('languageSelect');
+const speedProfileSelect = document.getElementById('speedProfileSelect');
+const audioModeSelect = document.getElementById('audioModeSelect');
 const progressContainer = document.getElementById('progressContainer');
 const progressFill = document.getElementById('progressFill');
 const statusText = document.getElementById('statusText');
@@ -46,9 +48,13 @@ processBtn.addEventListener('click', async () => {
     }
 
     const language = languageSelect.value;
+    const speedProfile = speedProfileSelect ? speedProfileSelect.value : 'auto';
+    const audioMode = audioModeSelect ? audioModeSelect.value : 'auto';
     const formData = new FormData();
     formData.append('file', selectedFile);
     formData.append('target_lang', language);
+    formData.append('speed_profile', speedProfile);
+    formData.append('mode', audioMode);
 
     // Update UI for processing
     processBtn.disabled = true;
@@ -98,12 +104,22 @@ function showResults(data) {
         downloadAudio.download = data.metadata ? data.metadata.output_file : "dubbed_audio.mp3";
     }
     
-    // Display processing metadata if available
+    // Display processing & timing accuracy metadata if available
     if (data.metadata) {
         const metadata = data.metadata;
         console.log("Processing Complete:", metadata);
         if (statusText) {
-            statusText.innerHTML += `<br>Processed ${metadata.successful_segments}/${metadata.total_segments} segments in ${metadata.processing_time_seconds.toFixed(1)}s`;
+            const origDur = typeof metadata.original_duration === 'number' ? metadata.original_duration.toFixed(2) : null;
+            const outDur = typeof metadata.output_duration === 'number' ? metadata.output_duration.toFixed(2) : null;
+            const driftMs = typeof metadata.duration_error_ms === 'number' ? `${metadata.duration_error_ms >= 0 ? '+' : ''}${metadata.duration_error_ms.toFixed(1)}ms` : 'n/a';
+            const gaps = typeof metadata.gaps_matched === 'number' ? metadata.gaps_matched : 0;
+            const profile = metadata.performance_profile || 'balanced';
+            const timingLine = origDur && outDur
+                ? `<br>Duration: ${origDur}s &rarr; ${outDur}s (drift ${driftMs}) &bull; Word gaps matched: ${gaps}`
+                : '';
+            statusText.innerHTML =
+                `Translation Complete! Processed ${metadata.successful_segments}/${metadata.total_segments} segments in ${metadata.processing_time_seconds.toFixed(1)}s (${profile} / ${metadata.whisper_model || 'base'})` +
+                timingLine;
         }
     }
     
@@ -112,13 +128,14 @@ function showResults(data) {
         segmentsBody.innerHTML = '';
         (data.segments || []).forEach((seg, idx) => {
             const row = document.createElement('tr');
+            const dur = typeof seg.duration === 'number' ? seg.duration.toFixed(2) : '?';
             row.innerHTML = `
-                <td>${seg.start ? seg.start.toFixed(1) : '?'}s - ${seg.end ? seg.end.toFixed(1) : '?'}s</td>
+                <td>${idx + 1}</td>
+                <td>${typeof seg.start === 'number' ? seg.start.toFixed(2) : '?'}s - ${typeof seg.end === 'number' ? seg.end.toFixed(2) : '?'}s</td>
+                <td>${dur}s</td>
                 <td><span class="badge ${seg.emotion || 'neutral'}">${seg.emotion || 'neutral'}</span></td>
                 <td>${seg.gender || 'unknown'}</td>
                 <td>${seg.age_group || 'unknown'}</td>
-                <td><span class="voice-tag ${seg.voice_profile || 'default'}">${seg.voice_profile || 'Default'}</span></td>
-                <td class="translation-cell">${seg.translated_text || ''}</td>
             `;
             segmentsBody.appendChild(row);
         });
@@ -344,10 +361,18 @@ async function rebuildAudio(jobId) {
         const data = await response.json();
         
         if (response.ok) {
+            const cacheBustUrl = `${data.audio_url}?t=${Date.now()}`;
             // Reload the audio player with new file
             if (audioResult) {
-                audioResult.src = data.audio_url;
+                audioResult.src = cacheBustUrl;
                 audioResult.load();
+            }
+            if (downloadAudio) {
+                downloadAudio.href = cacheBustUrl;
+            }
+            if (statusText && data.metadata) {
+                const m = data.metadata;
+                statusText.innerHTML = `Audio rebuilt! Duration: ${m.original_duration?.toFixed(2)}s &rarr; ${m.output_duration?.toFixed(2)}s (drift ${m.duration_error_ms >= 0 ? '+' : ''}${m.duration_error_ms?.toFixed(1)}ms) &bull; Gaps matched: ${m.gaps_matched ?? 0}`;
             }
             alert('Audio rebuilt successfully!');
         } else {

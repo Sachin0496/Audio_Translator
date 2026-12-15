@@ -2,7 +2,9 @@ from deep_translator import GoogleTranslator, MyMemoryTranslator
 from deep_translator.constants import MY_MEMORY_LANGUAGES_TO_CODES
 from deep_translator.exceptions import TooManyRequests
 from concurrent.futures import ThreadPoolExecutor
+import re
 import time
+
 from .config import (
     MAX_PARALLEL_TRANSLATION,
     TRANSLATION_RETRY_COUNT,
@@ -13,6 +15,19 @@ _TRANSLATION_EXECUTOR = ThreadPoolExecutor(max_workers=MAX_PARALLEL_TRANSLATION)
 _MYMEMORY_LANGUAGE_CODES = {}
 for _locale_code in MY_MEMORY_LANGUAGES_TO_CODES.values():
     _MYMEMORY_LANGUAGE_CODES.setdefault(_locale_code.split("-", 1)[0], _locale_code)
+
+_URL_RE = re.compile(r"http\S+|www\.\S+")
+_HASH_AT_RE = re.compile(r"[#@]")
+_MULTI_SPACE_RE = re.compile(r"\s{2,}")
+
+
+def _is_marker_or_empty(text: str) -> bool:
+    stripped = (text or "").strip()
+    if not stripped:
+        return True
+    if stripped.startswith("[") and stripped.endswith("]"):
+        return True
+    return not any(ch.isalnum() for ch in stripped)
 
 
 def _translate_with_mymemory(text, source_lang, target_lang, cause):
@@ -61,7 +76,7 @@ def translate_with_retry(
         raise ValueError("max_retries must be at least one")
     if source_lang == target_lang:
         return text
-    
+
     for attempt in range(max_retries):
         try:
             translator = GoogleTranslator(source="auto", target=target_lang)
@@ -78,57 +93,73 @@ def translate_with_retry(
             if isinstance(e, TooManyRequests) or "too many requests" in str(e).casefold():
                 return _translate_with_mymemory(text, source_lang, target_lang, e)
             if attempt < max_retries - 1:
-                wait_time = TRANSLATION_RETRY_DELAY * (2 ** attempt)  # Exponential backoff
+                wait_time = TRANSLATION_RETRY_DELAY * (2 ** attempt)
                 print(f"Translation attempt {attempt + 1} failed: {e}. Retrying in {wait_time}s...")
                 time.sleep(wait_time)
             else:
                 return _translate_with_mymemory(text, source_lang, target_lang, e)
 
+
 def translate_full_text(text, target_lang="ta"):
-    """
-    Translates the entire text while preserving global context.
-    Uses retry logic for robustness.
-    """
+    """Translates the entire text while preserving global context."""
     return translate_with_retry(text, target_lang)
+
 
 def translate_segments_in_context(segments, target_lang="ta", source_lang="auto"):
     """
-    Translate segments concurrently while preserving their order.
-    Instrumental markers are passed through without a translation request.
+    Translate unique segments concurrently while preserving exact order.
+    Repeated lines (e.g. song choruses, recurring phrases) are translated once
+    per job, and instrumental/empty markers skip network calls entirely.
     """
-    def translate_segment(item):
-        index, segment = item
-        text = segment["text"]
+    if not segments:
+        return []
 
-        if text.lower().startswith("[") and text.lower().endswith("]"):
-            return {**segment, "translated_text": text}
+    unique_texts = []
+    seen = set()
+    for seg in segments:
+        text = seg.get("text", "")
+        if _is_marker_or_empty(text):
+            continue
+        key = text.strip()
+        if key not in seen:
+            seen.add(key)
+            unique_texts.append(key)
 
-        translated_text = translate_with_retry(
-            text, target_lang, source_lang=source_lang
-        )
-        print(f"Translated segment {index + 1}/{len(segments)}")
-        return {**segment, "translated_text": translated_text}
+    translations = {}
+    if unique_texts:
+        def _translate_one(item):
+            idx, txt = item
+            result = translate_with_retry(txt, target_lang, source_lang=source_lang)
+            print(f"Translated unique segment {idx + 1}/{len(unique_texts)}")
+            return txt, result
 
-    return list(_TRANSLATION_EXECUTOR.map(translate_segment, enumerate(segments)))
+        # Execute concurrently without blocking when only 1 unique segment exists
+        if len(unique_texts) == 1:
+            key, val = _translate_one((0, unique_texts[0]))
+            translations[key] = val
+        else:
+            for key, val in _TRANSLATION_EXECUTOR.map(_translate_one, enumerate(unique_texts)):
+                translations[key] = val
+
+    out = []
+    for seg in segments:
+        text = seg.get("text", "")
+        if _is_marker_or_empty(text):
+            out.append({**seg, "translated_text": text})
+        else:
+            out.append({**seg, "translated_text": translations[text.strip()]})
+    return out
+
 
 def optimize_for_speech(text):
     """
-    Director-Level Text Optimization:
-    - Simplifies complex punctuation
-    - Removes problematic characters for TTS
-    - Adds natural pauses using punctuation
+    Simplify complex punctuation and strip problematic characters for TTS.
     """
     if not text:
         return ""
-    
-    # Remove problematic characters
+
     text = text.replace(" (", ", ").replace(")", "")
-    text = text.replace("  ", " ")  # Remove double spaces
-    
-    # Remove URLs and special symbols that cause TTS issues
-    import re
-    text = re.sub(r'http\S+|www\.\S+', '', text, flags=re.MULTILINE)
-    text = re.sub(r'[#@]', '', text)
-    
-    text = text.strip()
-    return text
+    text = _URL_RE.sub("", text)
+    text = _HASH_AT_RE.sub("", text)
+    text = _MULTI_SPACE_RE.sub(" ", text)
+    return text.strip()

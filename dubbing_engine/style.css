@@ -124,12 +124,13 @@ body {
 /* Controls */
 .controls {
     display: flex;
-    gap: 1.5rem;
+    flex-wrap: wrap;
+    gap: 1rem;
     align-items: flex-end;
 }
 
 .input-group {
-    flex: 1;
+    flex: 1 1 160px;
     display: flex;
     flex-direction: column;
     gap: 0.5rem;

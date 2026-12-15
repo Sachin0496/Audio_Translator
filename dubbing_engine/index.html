@@ -31,7 +31,7 @@
 
             <div class="controls">
                 <div class="input-group">
-                    <label>Target Language</label>
+                    <label for="languageSelect">Target Language</label>
                     <select id="languageSelect">
                         <option value="ta">Tamil (ta)</option>
                         <option value="te">Telugu (te)</option>
@@ -39,6 +39,23 @@
                         <option value="en">English (en)</option>
                         <option value="ml">Malayalam (ml)</option>
                         <option value="kn">Kannada (kn)</option>
+                    </select>
+                </div>
+                <div class="input-group">
+                    <label for="speedProfileSelect">Performance Mode</label>
+                    <select id="speedProfileSelect">
+                        <option value="auto" selected>Auto (Recommended)</option>
+                        <option value="fast">Fast (Low-End Device)</option>
+                        <option value="balanced">Balanced</option>
+                        <option value="accurate">High Accuracy</option>
+                    </select>
+                </div>
+                <div class="input-group">
+                    <label for="audioModeSelect">Audio Type</label>
+                    <select id="audioModeSelect">
+                        <option value="auto" selected>Auto Detect</option>
+                        <option value="speech">Speech</option>
+                        <option value="song">Song (Vocal Split)</option>
                     </select>
                 </div>
                 <button id="processBtn" class="primary-btn">Start Translation</button>
