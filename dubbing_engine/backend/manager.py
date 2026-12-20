@@ -104,10 +104,11 @@ class PipelineManager:
             emotion_offset=emotion_offset,
         )
 
-        tts_path = existing_tts_path if (existing_tts_path and os.path.exists(existing_tts_path)) else raw_tts_path
-        word_boundaries = list(existing_word_boundaries or [])
-
-        if tts_path != existing_tts_path:
+        reuse_tts = existing_tts_path is not None and os.path.isfile(existing_tts_path)
+        if reuse_tts:
+            tts_path = existing_tts_path
+            word_boundaries = list(existing_word_boundaries or [])
+        else:
             for attempt in range(TTS_RETRY_COUNT):
                 try:
                     tts_path, word_boundaries = await tts.generate_speech_with_boundaries_async(
@@ -132,7 +133,7 @@ class PipelineManager:
         )
 
         # Optional single corrective TTS pass in 'accurate' mode when duration is >30% off
-        if rate_retry and tts_path != existing_tts_path and len(tts_audio) > 0:
+        if rate_retry and not reuse_tts and len(tts_audio) > 0:
             trimmed_tmp, _, _ = audio_utils.trim_silence(tts_audio, output_sr)
             raw_active = len(trimmed_tmp) / float(output_sr)
             target_active = max(0.1, gap_info["active_speech_duration"])
@@ -184,7 +185,8 @@ class PipelineManager:
             "gender": features["gender"],
             "age_group": features["age"],
             "voice_profile": voice_profile,
-            "original_text": segment.get("text", ""),
+            "original_text": segment.get("original_text", segment.get("text", "")),
+            "source_index": idx,
             "translated_text": segment.get("translated_text", ""),
             "words": source_words,
             "word_boundaries": word_boundaries,
@@ -733,12 +735,15 @@ class PipelineManager:
                     "gender": seg.get("gender", "male"),
                     "age": seg.get("age_group", "adult"),
                 }
-                raw_path = os.path.join(job_temp, f"seg_{i}.mp3")
+                # Failed segments are omitted from the editor, so its row number
+                # can belong to a different line in the original TTS cache.
+                source_index = seg.get("source_index", i)
+                raw_path = os.path.join(job_temp, f"seg_{source_index}.mp3")
                 needs_tts = bool(seg.get("needs_tts", False))
                 existing_path = None if needs_tts else seg.get("raw_tts_path")
                 existing_wb = None if needs_tts else seg.get("word_boundaries")
                 return await self._synthesize_and_align_segment(
-                    i,
+                    source_index,
                     opt_text,
                     voice_profile,
                     raw_path,

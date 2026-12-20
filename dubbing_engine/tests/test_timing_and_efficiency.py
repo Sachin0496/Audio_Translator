@@ -350,10 +350,66 @@ class TimingAndEfficiencyTests(unittest.TestCase):
                 rebuilt = asyncio.run(mgr.rebuild_job_audio(meta["job_id"], session))
                 self.assertTrue(os.path.exists(rebuilt))
                 self.assertEqual(tts_calls, ["ta:edited line"])
+                with self.subTest("rebuild preserves the transcript for the lyrics editor"):
+                    self.assertEqual(
+                        [s["original_text"] for s in session["segments"]],
+                        ["hello world", "goodbye now"],
+                    )
+
+                # An evicted cache entry should be regenerated, even without an edit.
+                tts_calls.clear()
+                os.remove(session["segments"][0]["raw_tts_path"])
+                asyncio.run(mgr.rebuild_job_audio(meta["job_id"], session))
+                self.assertEqual(tts_calls, ["ta:edited line"])
 
                 # Song rebuild cleanly raises ValueError
                 with self.assertRaises(ValueError):
                     asyncio.run(mgr.rebuild_job_audio(meta["job_id"], {**session, "audio_type": "song"}))
+
+    def test_rebuild_after_partial_tts_failure_keeps_each_surviving_line(self):
+        sr = 16000
+        transcription = {
+            "language": "en",
+            "segments": [
+                {"text": "unavailable", "start": 0.0, "end": 1.0},
+                {"text": "keep", "start": 1.0, "end": 2.0},
+                {"text": "replace", "start": 2.0, "end": 3.0},
+            ],
+        }
+
+        async def synthesize(text, voice_profile, output_path, **kwargs):
+            if text == "unavailable":
+                raise RuntimeError("Simulated TTS outage")
+            frequency = {"keep": 220, "replace": 330, "edited": 440}[text]
+            sf.write(output_path, _tone_burst(sr, 1.0, frequency), sr)
+            return output_path, []
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(manager, "OUTPUTS_DIR", tmp),
+            patch.object(manager, "TTS_RETRY_COUNT", 1),
+            patch.object(stt, "transcribe_full_audio", return_value=transcription),
+            patch.object(manager.tts, "generate_speech_with_boundaries_async", side_effect=synthesize),
+        ):
+            mgr = manager.PipelineManager()
+            _, segments, meta = asyncio.run(mgr.process_audio_file(
+                "source.wav", target_lang="en", speed_profile="fast",
+                preloaded_audio=_tone_burst(sr, 3.0),
+            ))
+            self.assertEqual(meta["failed_segment_indices"], [0])
+            self.assertEqual([s["translated_text"] for s in segments], ["keep", "replace"])
+            segments[1].update(translated_text="edited", needs_tts=True)
+            session = {"segments": segments, "metadata": meta, "target_lang": "en"}
+            asyncio.run(mgr.rebuild_job_audio(meta["job_id"], session))
+
+            # A second rebuild reads both lines from cache, regardless of which
+            # parallel task happened to finish first during the edit.
+            rebuilt = asyncio.run(mgr.rebuild_job_audio(meta["job_id"], session))
+            audio = audio_utils.decode_audio_ffmpeg(rebuilt, sr)
+            for start, expected_hz in [(1, 220), (2, 440)]:
+                line = audio[start * sr:(start + 1) * sr]
+                peak_hz = np.argmax(np.abs(np.fft.rfft(line))) * sr / len(line)
+                self.assertAlmostEqual(peak_hz, expected_hz, delta=2.0)
 
     def test_remix_audio_preserves_full_stereo_song_duration(self):
         sr = 24000
